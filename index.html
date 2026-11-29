@@ -78,6 +78,8 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ball);outline-o
     <button id="reset">New set</button>
     <button id="flip">Flip camera</button>
     <button id="floorBtn">Set floor</button>
+    <button id="bgBtn">Ignore background</button>
+    <button id="bgClear">Reset background</button>
     <button id="sound">Sound on</button>
   </div>
 
@@ -85,8 +87,9 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ball);outline-o
     <label>Min drop height <input type="range" id="sens" min="3" max="30" value="8"></label>
     <label><input type="checkbox" id="dropEnds" checked> A drop ends the set</label>
     <label><input type="checkbox" id="showMask"> Show what the camera sees</label>
+    <label>Colour strictness <input type="range" id="tol" min="6" max="30" value="15" style="direction:rtl"></label>
   </div>
-  <p class="tip">A catch only counts when the ball leaves your hand, falls free and lands back in your hand before the red floor line. Hitting the floor, bouncing or rolling away is a drop. Press "Set floor" and tap the floor on the video to move the line. Tap the ball on the video if it's not being tracked.</p>
+  <p class="tip">A catch only counts when the ball leaves your hand, falls free and lands back in your hand before the red floor line. Hitting the floor, bouncing or rolling away is a drop. Press "Set floor" and tap the floor on the video to move the line. Seeing a ball that isn't there? Press "Ignore background", hide the ball for a second, and it'll skip yellow things in your room. You can also slide "Colour strictness" right, or tap the real ball to teach its exact colour. "Show what the camera sees" shows the chosen ball in yellow, other rejected blobs in grey and ignored areas in dark red.</p>
 </main>
 
 <script>
@@ -98,10 +101,10 @@ const W=160;let H=120;
 
 /* ---------- saved stats ---------- */
 const day=new Date().toISOString().slice(0,10);
-let s={count:0,best:0,all:0,day,today:0,sound:true,hue:65,sMin:.35,vMin:.35,sens:8,floor:.93};
+let s={count:0,best:0,all:0,day,today:0,sound:true,hue:65,sMin:.42,vMin:.35,sens:8,floor:.93,tol:15};
 try{const o=JSON.parse(localStorage.getItem("onemorecam")||"null");if(o)s=Object.assign(s,o)}catch(e){}
 if(s.day!==day){s.day=day;s.today=0}
-$("sens").value=s.sens;
+$("sens").value=s.sens;$("tol").value=s.tol;
 const save=()=>{try{localStorage.setItem("onemorecam",JSON.stringify(s))}catch(e){}};
 const render=()=>{$("count").textContent=s.count;$("best").textContent=s.best;$("today").textContent=s.today;$("all").textContent=s.all;$("sound").textContent=s.sound?"Sound on":"Sound off"};
 
@@ -140,6 +143,7 @@ $("undo").addEventListener("click",()=>{if(s.count<1)return;s.count--;s.all=Math
 $("reset").addEventListener("click",()=>{s.count=0;say("Fresh set. Go!");render();save()});
 $("sound").addEventListener("click",()=>{s.sound=!s.sound;render();save()});
 $("sens").addEventListener("input",e=>{s.sens=+e.target.value;save()});
+$("tol").addEventListener("input",e=>{s.tol=+e.target.value;save()});
 
 /* ---------- camera + hand tracker ---------- */
 let facing="user",stream=null,running=false,hands=null,handErr="";
@@ -185,28 +189,55 @@ $("stage").addEventListener("click",e=>{
   let hs=0,ss=0,vs=0,n=0;
   for(let i=0;i<d.length;i+=4){const [h,sa,v]=hsv(d[i],d[i+1],d[i+2]);if(sa<.15)continue;hs+=h;ss+=sa;vs+=v;n++}
   if(!n){say("Tap right on the ball",true);return}
-  s.hue=hs/n;s.sMin=Math.max(.18,ss/n*.55);s.vMin=Math.max(.15,vs/n*.45);save();say("Got the colour!");
+  s.hue=hs/n;s.sMin=Math.max(.25,ss/n*.6);s.vMin=Math.max(.18,vs/n*.5);save();say("Got the colour!");
 });
 
 function hsv(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0;
   if(d){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360}
   return[h,mx?d/mx:0,mx/255]}
-const isBall=(r,g,b)=>{const [h,sa,v]=hsv(r,g,b);let dh=Math.abs(h-s.hue);if(dh>180)dh=360-dh;return dh<20&&sa>s.sMin&&v>s.vMin};
 
-/* ---------- ball detection (colour blob) ---------- */
+/* ---------- ball detection ----------
+   1. colour mask (minus anything marked as background)
+   2. split into separate blobs
+   3. keep only round, ball-sized blobs; prefer the one near where the ball was */
+let ignore=null,prevBall=null,scanFrames=0;
+const isBall=(r,g,b)=>{const [h,sa,v]=hsv(r,g,b);let dh=Math.abs(h-s.hue);if(dh>180)dh=360-dh;return dh<s.tol&&sa>s.sMin&&v>s.vMin};
 function detectBall(){
   wctx.drawImage(vid,0,0,W,H);
-  const img=wctx.getImageData(0,0,W,H),d=img.data;let sx=0,sy=0,n=0;const mask=$("showMask").checked;const hit=new Uint8Array(W*H);
-  for(let p=0,i=0;p<W*H;p++,i+=4){if(isBall(d[i],d[i+1],d[i+2])){hit[p]=1;sx+=p%W;sy+=(p/W)|0;n++}
-    if(mask){d[i]=d[i+1]=d[i+2]=hit[p]?255:0}}
-  if(mask)wctx.putImageData(img,0,0);
-  if(n<8)return null;
-  const mx=sx/n,my=sy/n,rad=Math.sqrt(n/Math.PI),lim=(rad*2.2)**2;
-  let tx=0,ty=0,m=0;
-  for(let y=Math.max(0,(my-rad*2.2)|0);y<Math.min(H,my+rad*2.2);y++)for(let x=Math.max(0,(mx-rad*2.2)|0);x<Math.min(W,mx+rad*2.2);x++)
-    if(hit[y*W+x]&&(x-mx)**2+(y-my)**2<lim){tx+=x;ty+=y;m++}
-  if(m<6)return null;
-  return{x:tx/m/W,y:ty/m/H,r:Math.sqrt(m/Math.PI)/W}}
+  const img=wctx.getImageData(0,0,W,H),d=img.data,N=W*H,hit=new Uint8Array(N);
+  for(let p=0,i=0;p<N;p++,i+=4)if(isBall(d[i],d[i+1],d[i+2]))hit[p]=1;
+  /* background scan: remember yellow stuff while the ball is hidden */
+  if(scanFrames>0){
+    if(!ignore||ignore.length!==N)ignore=new Uint8Array(N);
+    for(let p=0;p<N;p++)if(hit[p]){const x=p%W,y=(p/W)|0;for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const xx=x+dx,yy=y+dy;if(xx>=0&&yy>=0&&xx<W&&yy<H)ignore[yy*W+xx]=1}}
+    if(--scanFrames===0){let c=0;for(let p=0;p<N;p++)c+=ignore[p];say(c?"Background ignored!":"Background is clean!")}
+    return null}
+  if(ignore&&ignore.length===N)for(let p=0;p<N;p++)if(ignore[p])hit[p]=0;
+  /* connected blobs */
+  const lab=new Int32Array(N),stack=new Int32Array(N);let best=null,bestScore=-1,id=0;
+  const minR=Math.max(2,W*.012),maxR=W*.35;
+  for(let p0=0;p0<N;p0++){if(!hit[p0]||lab[p0])continue;id++;
+    let sp=0,n=0,sx=0,sy=0,x0=W,y0=H,x1=0,y1=0;stack[sp++]=p0;lab[p0]=id;
+    while(sp){const p=stack[--sp],x=p%W,y=(p/W)|0;n++;sx+=x;sy+=y;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+      if(x>0&&hit[p-1]&&!lab[p-1]){lab[p-1]=id;stack[sp++]=p-1}
+      if(x<W-1&&hit[p+1]&&!lab[p+1]){lab[p+1]=id;stack[sp++]=p+1}
+      if(y>0&&hit[p-W]&&!lab[p-W]){lab[p-W]=id;stack[sp++]=p-W}
+      if(y<H-1&&hit[p+W]&&!lab[p+W]){lab[p+W]=id;stack[sp++]=p+W}}
+    const bw=x1-x0+1,bh=y1-y0+1,r=Math.sqrt(n/Math.PI);
+    if(n<10||r<minR||r>maxR)continue;
+    const aspect=bw/bh,fill=n/(bw*bh);
+    /* a ball is about as wide as tall, and fills ~78% of its box (fingers can cover some) */
+    if(aspect<.55||aspect>1.8||fill<.45)continue;
+    let score=fill*2-Math.abs(Math.log(aspect))+Math.min(1,n/80);
+    const cx=sx/n/W,cy=sy/n/H;
+    if(prevBall){const dist=Math.hypot(cx-prevBall.x,cy-prevBall.y);score+=Math.max(0,1.5-dist*4)}
+    if(score>bestScore){bestScore=score;best={x:cx,y:cy,r:r/W,id}}}
+  if($("showMask").checked){for(let p=0,i=0;p<N;p++,i+=4){const on=lab[p]?(best&&lab[p]===best.id?2:1):0;d[i]=on===2?215:on?120:0;d[i+1]=on===2?239:on?120:0;d[i+2]=on===2?43:on?120:0}
+    if(ignore)for(let p=0,i=0;p<N;p++,i+=4)if(ignore[p]&&!lab[p]){d[i]=90;d[i+1]=d[i+2]=20}
+    wctx.putImageData(img,0,0)}
+  prevBall=best;return best}
+$("bgBtn").addEventListener("click",()=>{if(!stream)return;ignore=null;say("Hide the ball…");setTimeout(()=>{scanFrames=12;say("Scanning…")},1500)});
+$("bgClear").addEventListener("click",()=>{ignore=null;say("Background reset")});
 
 /* ---------- hand detection ---------- */
 let handBoxes=[],handPts=[];
