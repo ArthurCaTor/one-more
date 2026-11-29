@@ -60,7 +60,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ball);outline-o
     <div id="status">Camera off</div>
     <div class="start" id="startBox"><div>
       <h1>ONE MORE CATCH</h1>
-      <p>Prop your phone up so it can see you and the ball. Drop it, catch it, and the camera counts every catch for you.</p>
+      <p>Prop your phone up so it can see you and the ball. Keep your hand, the ball and the floor in view. The camera watches your hand and only counts real catches.</p>
       <button class="go" id="startBtn">Start camera</button>
       <p id="camErr" style="color:#ffb3ad"></p>
     </div></div>
@@ -77,15 +77,16 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ball);outline-o
     <button id="undo">Undo</button>
     <button id="reset">New set</button>
     <button id="flip">Flip camera</button>
+    <button id="floorBtn">Set floor</button>
     <button id="sound">Sound on</button>
   </div>
 
   <div class="set">
-    <label>Drop size <input type="range" id="sens" min="6" max="35" value="14"></label>
+    <label>Min drop height <input type="range" id="sens" min="3" max="30" value="8"></label>
     <label><input type="checkbox" id="dropEnds" checked> A drop ends the set</label>
     <label><input type="checkbox" id="showMask"> Show what the camera sees</label>
   </div>
-  <p class="tip">Can't see the ball? Tap the ball on the video and it'll learn that colour. If you're catching short drops, lower "Drop size". If it counts by itself, raise it.</p>
+  <p class="tip">A catch only counts when the ball leaves your hand, falls free and lands back in your hand before the red floor line. Hitting the floor, bouncing or rolling away is a drop. Press "Set floor" and tap the floor on the video to move the line. Tap the ball on the video if it's not being tracked.</p>
 </main>
 
 <script>
@@ -97,7 +98,7 @@ const W=160;let H=120;
 
 /* ---------- saved stats ---------- */
 const day=new Date().toISOString().slice(0,10);
-let s={count:0,best:0,all:0,day,today:0,sound:true,hue:65,sMin:.35,vMin:.35,sens:14};
+let s={count:0,best:0,all:0,day,today:0,sound:true,hue:65,sMin:.35,vMin:.35,sens:8,floor:.93};
 try{const o=JSON.parse(localStorage.getItem("onemorecam")||"null");if(o)s=Object.assign(s,o)}catch(e){}
 if(s.day!==day){s.day=day;s.today=0}
 $("sens").value=s.sens;
@@ -140,8 +141,16 @@ $("reset").addEventListener("click",()=>{s.count=0;say("Fresh set. Go!");render(
 $("sound").addEventListener("click",()=>{s.sound=!s.sound;render();save()});
 $("sens").addEventListener("input",e=>{s.sens=+e.target.value;save()});
 
-/* ---------- camera ---------- */
-let facing="user",stream=null,running=false;
+/* ---------- camera + hand tracker ---------- */
+let facing="user",stream=null,running=false,hands=null,handErr="";
+const MP="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const loadHands=async()=>{
+  try{
+    const {FilesetResolver,HandLandmarker}=await import(MP+"/vision_bundle.mjs");
+    const fs=await FilesetResolver.forVisionTasks(MP+"/wasm");
+    const opts=d=>({baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",delegate:d},runningMode:"VIDEO",numHands:2,minHandDetectionConfidence:.4,minHandPresenceConfidence:.4,minTrackingConfidence:.4});
+    try{hands=await HandLandmarker.createFromOptions(fs,opts("GPU"))}catch(e){hands=await HandLandmarker.createFromOptions(fs,opts("CPU"))}
+  }catch(e){handErr="Hand tracker failed to load. Check your internet and reload."}};
 const startCam=async()=>{
   $("camErr").textContent="";
   try{
@@ -153,20 +162,25 @@ const startCam=async()=>{
     H=Math.round(W*vh/vw);work.width=W;work.height=H;
     vid.classList.toggle("mirror",facing==="user");ov.classList.toggle("mirror",facing==="user");
     $("startBox").style.display="none";
+    if(!hands&&!handErr)loadHands();
     if(!running){running=true;requestAnimationFrame(loop)}
     try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}
   }catch(err){
-    $("camErr").textContent=!navigator.mediaDevices?"This browser blocks the camera here. Open the page over https, or straight from a file in Chrome.":"Couldn't open the camera: "+err.name+". Allow camera access and try again.";
+    $("camErr").textContent=!navigator.mediaDevices?"This browser blocks the camera here. Open the page in Safari or Chrome over https.":"Couldn't open the camera: "+err.name+". Allow camera access and try again.";
   }};
 $("startBtn").addEventListener("click",startCam);
 $("flip").addEventListener("click",()=>{facing=facing==="user"?"environment":"user";if(stream)startCam()});
 
-/* teach colour: tap the ball */
+/* tap the video: teach ball colour, or place the floor line */
+let floorMode=false;
+$("floorBtn").addEventListener("click",()=>{floorMode=true;say("Tap where the floor is")});
 $("stage").addEventListener("click",e=>{
   if(!stream||e.target.closest("button"))return;
   const r=$("stage").getBoundingClientRect();let fx=(e.clientX-r.left)/r.width,fy=(e.clientY-r.top)/r.height;
+  if(floorMode){floorMode=false;s.floor=Math.min(.99,Math.max(.3,fy));save();say("Floor set!");return}
   if(facing==="user")fx=1-fx;
   const cx=Math.round(fx*W),cy=Math.round(fy*H);
+  wctx.drawImage(vid,0,0,W,H);
   const d=wctx.getImageData(Math.max(0,cx-3),Math.max(0,cy-3),7,7).data;
   let hs=0,ss=0,vs=0,n=0;
   for(let i=0;i<d.length;i+=4){const [h,sa,v]=hsv(d[i],d[i+1],d[i+2]);if(sa<.15)continue;hs+=h;ss+=sa;vs+=v;n++}
@@ -177,68 +191,101 @@ $("stage").addEventListener("click",e=>{
 function hsv(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0;
   if(d){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360}
   return[h,mx?d/mx:0,mx/255]}
+const isBall=(r,g,b)=>{const [h,sa,v]=hsv(r,g,b);let dh=Math.abs(h-s.hue);if(dh>180)dh=360-dh;return dh<20&&sa>s.sMin&&v>s.vMin};
 
-/* ---------- tracking + catch logic ---------- */
-let state="ready",topY=null,lowY=0,maxY=0,ys=null,prevT=0,still=0,lostSince=0,lastCount=0,stillSince=0,last=null,trail=[];
-function detect(){
+/* ---------- ball detection (colour blob) ---------- */
+function detectBall(){
   wctx.drawImage(vid,0,0,W,H);
-  const img=wctx.getImageData(0,0,W,H),d=img.data;let sx=0,sy=0,n=0;const mask=$("showMask").checked;
-  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=(y*W+x)*4;const [h,sa,v]=hsv(d[i],d[i+1],d[i+2]);
-    let dh=Math.abs(h-s.hue);if(dh>180)dh=360-dh;
-    const hit=dh<20&&sa>s.sMin&&v>s.vMin;
-    if(hit){sx+=x;sy+=y;n++}
-    if(mask){d[i]=d[i+1]=d[i+2]=hit?255:0}}
+  const img=wctx.getImageData(0,0,W,H),d=img.data;let sx=0,sy=0,n=0;const mask=$("showMask").checked;const hit=new Uint8Array(W*H);
+  for(let p=0,i=0;p<W*H;p++,i+=4){if(isBall(d[i],d[i+1],d[i+2])){hit[p]=1;sx+=p%W;sy+=(p/W)|0;n++}
+    if(mask){d[i]=d[i+1]=d[i+2]=hit[p]?255:0}}
   if(mask)wctx.putImageData(img,0,0);
   if(n<8)return null;
-  const mx=sx/n,my=sy/n,rad=Math.sqrt(n/Math.PI);
-  /* keep only pixels near the centre so stray yellow doesn't pull it around */
-  let tx=0,ty=0,m=0;const lim=(rad*2.2)**2;
-  for(let y=Math.max(0,my-rad*2.2|0);y<Math.min(H,my+rad*2.2);y++)for(let x=Math.max(0,mx-rad*2.2|0);x<Math.min(W,mx+rad*2.2);x++){
-    const i=(y*W+x)*4;let hit;
-    if(mask)hit=d[i]===255;else{const [h,sa,v]=hsv(d[i],d[i+1],d[i+2]);let dh=Math.abs(h-s.hue);if(dh>180)dh=360-dh;hit=dh<20&&sa>s.sMin&&v>s.vMin}
-    if(hit&&(x-mx)**2+(y-my)**2<lim){tx+=x;ty+=y;m++}}
+  const mx=sx/n,my=sy/n,rad=Math.sqrt(n/Math.PI),lim=(rad*2.2)**2;
+  let tx=0,ty=0,m=0;
+  for(let y=Math.max(0,(my-rad*2.2)|0);y<Math.min(H,my+rad*2.2);y++)for(let x=Math.max(0,(mx-rad*2.2)|0);x<Math.min(W,mx+rad*2.2);x++)
+    if(hit[y*W+x]&&(x-mx)**2+(y-my)**2<lim){tx+=x;ty+=y;m++}
   if(m<6)return null;
   return{x:tx/m/W,y:ty/m/H,r:Math.sqrt(m/Math.PI)/W}}
 
+/* ---------- hand detection ---------- */
+let handBoxes=[],handPts=[];
+function detectHands(t){
+  if(!hands)return;
+  try{const res=hands.detectForVideo(vid,t);handPts=res.landmarks||[];
+    handBoxes=handPts.map(L=>{let x0=1,y0=1,x1=0,y1=0;for(const p of L){x0=Math.min(x0,p.x);y0=Math.min(y0,p.y);x1=Math.max(x1,p.x);y1=Math.max(y1,p.y)}
+      const px=(x1-x0)*.25+.02,py=(y1-y0)*.25+.02;return{x0:x0-px,y0:y0-py,x1:x1+px,y1:y1+py}})
+  }catch(e){}}
+/* is the ball touching / inside a hand? */
+const inHand=b=>{if(!b)return false;const rx=b.r,ry=b.r*W/H;
+  return handBoxes.some(h=>b.x+rx>h.x0&&b.x-rx<h.x1&&b.y+ry>h.y0&&b.y-ry<h.y1)};
+
+/* ---------- catch rules ----------
+   HOLD : ball is in your hand
+   FREE : ball left your hand and is falling (nothing touching it)
+   catch = FREE ball comes back into a hand before the floor
+   drop  = FREE ball reaches the floor line, bounces, or vanishes away from your hands */
+let state="wait",releaseY=0,releaseT=0,maxY=0,ys=null,prevT=0,vyPrev=0,freeFrames=0,lostSince=0,lastBall=null,last=null,trail=[],lastEvent=0;
 function step(b,t){
-  const drop=s.sens/100,dt=Math.max(.016,(t-prevT)/1000);prevT=t;
+  const minDrop=s.sens/100,dt=Math.max(.016,(t-prevT)/1000);prevT=t;
+  const touching=inHand(b);
   if(!b){
     if(!lostSince)lostSince=t;
-    if(state==="falling"&&t-lostSince>750){state="ready";topY=null;dropped()}
+    if(state==="free"){
+      const hidden=lastBall&&inHand(lastBall);
+      if(hidden&&t-releaseT>150&&maxY-releaseY>=minDrop&&t-lostSince>120)caught(t);
+      else if(!hidden&&t-lostSince>700)drop(t,"lost")}
     return}
-  lostSince=0;
-  const py=ys;ys=ys==null?b.y:ys*.4+b.y*.6;
-  const vy=py==null?0:(ys-py)/dt;
-  if(Math.abs(vy)<.25)still++;else still=0;
-  if(Math.abs(vy)<.25){if(!stillSince)stillSince=t}else stillSince=0;
-  if(state==="ready"){
-    if(topY==null||ys<topY||(stillSince&&t-stillSince>400))topY=ys;
-    if(ys-topY>drop&&vy>.4){state="falling";maxY=ys}
-  }else if(state==="falling"){
+  lostSince=0;lastBall=b;
+  const py=ys;ys=ys==null?b.y:ys*.35+b.y*.65;const vy=py==null?0:(ys-py)/dt;
+  if(state==="wait"||state==="hold"){
+    if(touching){state="hold";freeFrames=0}
+    else if(state==="hold"){freeFrames++;if(freeFrames>=2){state="free";releaseY=ys;releaseT=t;maxY=ys;vyPrev=vy}}
+  }else if(state==="free"){
     maxY=Math.max(maxY,ys);
-    if((vy<-.3||still>=3)&&t-lastCount>350){lastCount=t;lowY=maxY;state="caught";addCatch()}
-  }else if(state==="caught"){
-    if(ys<lowY-drop*.6||(stillSince&&t-stillSince>700)){state="ready";topY=ys}
-  }}
+    if(ys>=s.floor)drop(t,"floor");
+    else if(touching){
+      if(t-releaseT>150&&maxY-releaseY>=minDrop)caught(t);
+      else state="hold"}
+    else if(vyPrev>.6&&vy<-.4&&maxY-releaseY>=minDrop)drop(t,"bounce");
+    vyPrev=vy}
+  else if(state==="done"&&touching&&t-lastEvent>300)state="hold";}
+function caught(t){state="done";lastEvent=t;addCatch()}
+function drop(t,why){state="done";lastEvent=t;dropped()}
 
 function draw(b){
   const r=ov.getBoundingClientRect(),dpr=devicePixelRatio||1;
   if(ov.width!==Math.round(r.width*dpr)){ov.width=Math.round(r.width*dpr);ov.height=Math.round(r.height*dpr)}
   const w=ov.width,h=ov.height;octx.clearRect(0,0,w,h);
   if($("showMask").checked)octx.drawImage(work,0,0,w,h);
+  /* floor line */
+  octx.setLineDash([14*dpr,10*dpr]);octx.strokeStyle="rgba(255,90,78,.85)";octx.lineWidth=3*dpr;
+  octx.beginPath();octx.moveTo(0,s.floor*h);octx.lineTo(w,s.floor*h);octx.stroke();octx.setLineDash([]);
+  /* hands */
+  const touch=inHand(b);
+  handPts.forEach((L,k)=>{const bx=handBoxes[k];
+    octx.strokeStyle=touch?"#d7ef2b":"rgba(255,255,255,.7)";octx.lineWidth=3*dpr;
+    octx.strokeRect(bx.x0*w,bx.y0*h,(bx.x1-bx.x0)*w,(bx.y1-bx.y0)*h);
+    octx.fillStyle="#fff";for(const p of L){octx.beginPath();octx.arc(p.x*w,p.y*h,3*dpr,0,6.28);octx.fill()}});
+  /* ball trail */
   if(b){trail.push({x:b.x*w,y:b.y*h});last={x:b.x*w,y:b.y*h}}
   if(trail.length>14||(!b&&trail.length))trail.shift();
   for(let i=1;i<trail.length;i++){octx.strokeStyle=`rgba(215,239,43,${i/trail.length*.8})`;octx.lineWidth=(4+i*1.4)*dpr;octx.lineCap="round";octx.beginPath();octx.moveTo(trail[i-1].x,trail[i-1].y);octx.lineTo(trail[i].x,trail[i].y);octx.stroke()}
-  if(b){const rr=Math.max(14*dpr,b.r*w*1.3);octx.strokeStyle="#fff";octx.lineWidth=4*dpr;octx.beginPath();octx.arc(b.x*w,b.y*h,rr,0,6.28);octx.stroke()}
+  if(b){octx.strokeStyle=state==="free"?"#d7ef2b":"#fff";octx.lineWidth=4*dpr;octx.beginPath();octx.arc(b.x*w,b.y*h,Math.max(14*dpr,b.r*w*1.3),0,6.28);octx.stroke()}
   sparks=sparks.filter(p=>(p.life-=.03)>0);
   for(const p of sparks){p.x+=p.vx*dpr*3;p.y+=p.vy*dpr*3;p.vy+=.12;octx.fillStyle=`rgba(215,239,43,${p.life})`;octx.beginPath();octx.arc(p.x,p.y,6*dpr*p.life+2,0,6.28);octx.fill()}
-  const st=$("status");
-  if(b){st.textContent=state==="falling"?"Falling…":state==="caught"?"Caught! Lift it to go again":"Ball locked on. Drop it!";st.className="ok"}
-  else{st.textContent="Can't see the ball. Tap it on the video to teach me its colour";st.className=""}}
+  /* status */
+  const st=$("status");let txt,ok=false;
+  if(handErr)txt=handErr;
+  else if(!hands)txt="Loading hand tracker…";
+  else if(!b&&state!=="free")txt="Can't see the ball. Tap it on the video to teach me its colour";
+  else if(!handPts.length&&state!=="free")txt="Can't see your hand. Keep it in the frame";
+  else{ok=true;txt=state==="free"?"Free fall… catch it!":state==="hold"?"In your hand. Let it go!":state==="done"?"Grab the ball to go again":"Pick up the ball"}
+  st.textContent=txt;st.className=ok?"ok":""}
 
 let lastFrame=0;
 function loop(t){
-  if(vid.readyState>=2&&t-lastFrame>28){lastFrame=t;const b=detect();step(b,t);draw(b)}
+  if(vid.readyState>=2&&t-lastFrame>25){lastFrame=t;detectHands(t);const b=detectBall();step(b,t);draw(b)}
   requestAnimationFrame(loop)}
 render();
 }
