@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One More Catch Cam</title>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: hype machine on a hard court
+   IDEA: a stadium jumbotron watching you drop and catch
+   PICTURE: your live camera with the ball tracked and a glowing trail
+   COLOUR and TYPE: court blue, optic-yellow ball, white lines; Anton + Inter
+   LAYOUT: camera on top with giant count overlaid, controls below */
+:root{--bg:#1f5a99;--deep:#123c6b;--ball:#d7ef2b;--soft:rgba(255,255,255,.75);--red:#ff5a4e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:#fff;font:16px/1.5 Inter,system-ui,sans-serif;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+main{max-width:900px;margin:0 auto;padding:12px 12px 24px}
+.stage{position:relative;width:100%;background:var(--deep);border:3px solid rgba(255,255,255,.5);border-radius:18px;overflow:hidden;aspect-ratio:3/4;max-height:68vh;margin:0 auto}
+video,#ov{position:absolute;inset:0;width:100%;height:100%}
+video{object-fit:fill}
+.mirror{transform:scaleX(-1)}
+.hud{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;padding-top:10px;pointer-events:none;text-align:center}
+#count{font:clamp(80px,20vw,160px)/1 Anton,Impact,sans-serif;text-shadow:0 4px 0 rgba(0,0,0,.35),0 0 30px rgba(0,0,0,.35)}
+#count.pop{animation:pop .3s cubic-bezier(.2,1.8,.4,1)}
+@keyframes pop{40%{transform:scale(1.25)}}
+#msg{font:clamp(26px,7vw,44px)/1.1 Anton,Impact,sans-serif;color:var(--ball);text-shadow:0 3px 0 rgba(0,0,0,.4);min-height:1.1em;padding:0 10px}
+#msg.bad{color:var(--red)}
+#msg.show{animation:rise .7s ease-out}
+@keyframes rise{0%{opacity:0;transform:translateY(14px) scale(.8)}25%{opacity:1;transform:scale(1.1)}}
+#status{position:absolute;left:10px;right:10px;bottom:10px;background:rgba(0,0,0,.55);border-radius:12px;padding:8px 12px;font-size:14px;font-weight:700;text-align:center;pointer-events:none}
+#status.ok{color:var(--ball)}
+.start{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:20px;background:var(--deep)}
+.start p{color:var(--soft);max-width:30em;margin:10px auto 18px}
+.start h1{font:44px/1.05 Anton,Impact,sans-serif;margin:0}
+.flash{position:absolute;inset:0;background:var(--ball);opacity:0;pointer-events:none}
+.flash.on{animation:fl .6s ease-out}.flash.red{background:var(--red)}
+@keyframes fl{0%{opacity:.5}100%{opacity:0}}
+button{font:700 16px Inter,sans-serif;min-height:44px;padding:0 18px;border-radius:999px;border:2px solid rgba(255,255,255,.6);background:transparent;color:#fff;cursor:pointer}
+button.go{background:var(--ball);color:#12305a;border-color:var(--ball)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--ball);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:12px}
+.stats{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:12px}
+.stat{background:rgba(0,0,0,.2);border-radius:14px;padding:6px 14px;text-align:center;min-width:96px}
+.stat b{display:block;font:26px/1.1 Anton,Impact,sans-serif}.stat span{font-size:13px;color:var(--soft)}
+.set{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 18px;margin-top:14px;background:rgba(0,0,0,.18);border-radius:14px;padding:12px 16px}
+.set label{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:700}
+.set input[type=range]{flex:1;accent-color:var(--ball);min-height:44px}
+.set input[type=checkbox]{width:22px;height:22px;accent-color:var(--ball)}
+.tip{font-size:14px;color:var(--soft);margin:12px 4px 0;text-align:center}
+@media(prefers-reduced-motion:reduce){#count.pop,#msg.show,.flash.on{animation:none}}
+</style>
+</head>
+<body>
+<main>
+  <div class="stage" id="stage">
+    <video id="vid" playsinline muted class="mirror"></video>
+    <canvas id="ov" class="mirror"></canvas>
+    <div class="flash" id="flash"></div>
+    <div class="hud"><div id="count">0</div><div id="msg"></div></div>
+    <div id="status">Camera off</div>
+    <div class="start" id="startBox"><div>
+      <h1>ONE MORE CATCH</h1>
+      <p>Prop your phone up so it can see you and the ball. Drop it, catch it, and the camera counts every catch for you.</p>
+      <button class="go" id="startBtn">Start camera</button>
+      <p id="camErr" style="color:#ffb3ad"></p>
+    </div></div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b id="best">0</b><span>Best set</span></div>
+    <div class="stat"><b id="today">0</b><span>Today</span></div>
+    <div class="stat"><b id="all">0</b><span>All time</span></div>
+  </div>
+
+  <div class="row">
+    <button id="manual">+1 manual</button>
+    <button id="undo">Undo</button>
+    <button id="reset">New set</button>
+    <button id="flip">Flip camera</button>
+    <button id="sound">Sound on</button>
+  </div>
+
+  <div class="set">
+    <label>Drop size <input type="range" id="sens" min="6" max="35" value="14"></label>
+    <label><input type="checkbox" id="dropEnds" checked> A drop ends the set</label>
+    <label><input type="checkbox" id="showMask"> Show what the camera sees</label>
+  </div>
+  <p class="tip">Can't see the ball? Tap the ball on the video and it'll learn that colour. If you're catching short drops, lower "Drop size". If it counts by itself, raise it.</p>
+</main>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const vid=$("vid"),ov=$("ov"),octx=ov.getContext("2d");
+const work=document.createElement("canvas"),wctx=work.getContext("2d",{willReadFrequently:true});
+const W=160;let H=120;
+
+/* ---------- saved stats ---------- */
+const day=new Date().toISOString().slice(0,10);
+let s={count:0,best:0,all:0,day,today:0,sound:true,hue:65,sMin:.35,vMin:.35,sens:14};
+try{const o=JSON.parse(localStorage.getItem("onemorecam")||"null");if(o)s=Object.assign(s,o)}catch(e){}
+if(s.day!==day){s.day=day;s.today=0}
+$("sens").value=s.sens;
+const save=()=>{try{localStorage.setItem("onemorecam",JSON.stringify(s))}catch(e){}};
+const render=()=>{$("count").textContent=s.count;$("best").textContent=s.best;$("today").textContent=s.today;$("all").textContent=s.all;$("sound").textContent=s.sound?"Sound on":"Sound off"};
+
+/* ---------- sound + fx ---------- */
+let ac;
+const tone=(f,t,d,type="sine",v=.25,slide=1.5)=>{if(!s.sound)return;try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();const o=ac.createOscillator(),g=ac.createGain(),n=ac.currentTime+t;o.type=type;o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(f*slide,n+d*.6);g.gain.setValueAtTime(v,n);g.gain.exponentialRampToValueAtTime(.001,n+d);o.connect(g).connect(ac.destination);o.start(n);o.stop(n+d)}catch(e){}};
+const pock=c=>{tone(180,0,.08,"triangle",.4);tone(440*Math.pow(2,(c%12)/12),.03,.22,"sine",.22)};
+const fanfare=()=>[523,659,784,1047].forEach((f,i)=>tone(f,.1+i*.09,.3,"square",.08));
+const sad=()=>{tone(330,0,.35,"sawtooth",.1,.6);tone(247,.3,.5,"sawtooth",.1,.6)};
+const replay=(el,c)=>{el.classList.remove(c);void el.offsetWidth;el.classList.add(c)};
+const say=(t,bad)=>{$("msg").textContent=t;$("msg").classList.toggle("bad",!!bad);replay($("msg"),"show")};
+const flash=red=>{$("flash").classList.toggle("red",!!red);replay($("flash"),"on")};
+const hype=["ONE MORE!","ONE MORE!","AGAIN!","NICE CATCH!","CLEAN!","KEEP IT GOING!","SMOOTH!","GOT IT!","EASY!"];
+const big={10:"TEN! WARMED UP!",25:"TWENTY-FIVE!",50:"FIFTY! UNREAL!",75:"SEVENTY-FIVE!",100:"ONE HUNDRED!!!",150:"150! MACHINE!",200:"200! LEGEND!",500:"500?! GOAT!"};
+let sparks=[];
+
+/* ---------- counting ---------- */
+const addCatch=()=>{
+  s.count++;s.all++;s.today++;
+  const rec=s.best>0&&s.count===s.best+1;
+  if(s.count>s.best)s.best=s.count;
+  replay($("count"),"pop");pock(s.count);
+  try{navigator.vibrate&&navigator.vibrate(18)}catch(e){}
+  if(big[s.count]){say(big[s.count]);fanfare();flash()}
+  else if(rec){say("NEW RECORD!");fanfare();flash()}
+  else say(hype[Math.floor(Math.random()*hype.length)]);
+  if(last)for(let i=0;i<(big[s.count]?40:14);i++){const a=Math.random()*6.28,v=1+Math.random()*3;sparks.push({x:last.x,y:last.y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-1,life:1})}
+  render();save()};
+const dropped=()=>{
+  sad();flash(true);
+  if($("dropEnds").checked&&s.count>0){say(`DROPPED! SET OVER AT ${s.count}`,true);s.count=0;render();save()}
+  else say("DROPPED!",true)};
+$("manual").addEventListener("click",addCatch);
+addEventListener("keydown",e=>{if(e.code==="Space"){e.preventDefault();if(!e.repeat)addCatch()}});
+$("undo").addEventListener("click",()=>{if(s.count<1)return;s.count--;s.all=Math.max(0,s.all-1);s.today=Math.max(0,s.today-1);say("Undone");render();save()});
+$("reset").addEventListener("click",()=>{s.count=0;say("Fresh set. Go!");render();save()});
+$("sound").addEventListener("click",()=>{s.sound=!s.sound;render();save()});
+$("sens").addEventListener("input",e=>{s.sens=+e.target.value;save()});
+
+/* ---------- camera ---------- */
+let facing="user",stream=null,running=false;
+const startCam=async()=>{
+  $("camErr").textContent="";
+  try{
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:640},height:{ideal:480}},audio:false});
+    vid.srcObject=stream;await vid.play();
+    const vw=vid.videoWidth||640,vh=vid.videoHeight||480;
+    $("stage").style.aspectRatio=vw+"/"+vh;
+    H=Math.round(W*vh/vw);work.width=W;work.height=H;
+    vid.classList.toggle("mirror",facing==="user");ov.classList.toggle("mirror",facing==="user");
+    $("startBox").style.display="none";
+    if(!running){running=true;requestAnimationFrame(loop)}
+    try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}
+  }catch(err){
+    $("camErr").textContent=!navigator.mediaDevices?"This browser blocks the camera here. Open the page over https, or straight from a file in Chrome.":"Couldn't open the camera: "+err.name+". Allow camera access and try again.";
+  }};
+$("startBtn").addEventListener("click",startCam);
+$("flip").addEventListener("click",()=>{facing=facing==="user"?"environment":"user";if(stream)startCam()});
+
+/* teach colour: tap the ball */
+$("stage").addEventListener("click",e=>{
+  if(!stream||e.target.closest("button"))return;
+  const r=$("stage").getBoundingClientRect();let fx=(e.clientX-r.left)/r.width,fy=(e.clientY-r.top)/r.height;
+  if(facing==="user")fx=1-fx;
+  const cx=Math.round(fx*W),cy=Math.round(fy*H);
+  const d=wctx.getImageData(Math.max(0,cx-3),Math.max(0,cy-3),7,7).data;
+  let hs=0,ss=0,vs=0,n=0;
+  for(let i=0;i<d.length;i+=4){const [h,sa,v]=hsv(d[i],d[i+1],d[i+2]);if(sa<.15)continue;hs+=h;ss+=sa;vs+=v;n++}
+  if(!n){say("Tap right on the ball",true);return}
+  s.hue=hs/n;s.sMin=Math.max(.18,ss/n*.55);s.vMin=Math.max(.15,vs/n*.45);save();say("Got the colour!");
+});
+
+function hsv(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0;
+  if(d){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360}
+  return[h,mx?d/mx:0,mx/255]}
+
+/* ---------- tracking + catch logic ---------- */
+let state="ready",topY=null,lowY=0,maxY=0,ys=null,prevT=0,still=0,lostSince=0,lastCount=0,stillSince=0,last=null,trail=[];
+function detect(){
+  wctx.drawImage(vid,0,0,W,H);
+  const img=wctx.getImageData(0,0,W,H),d=img.data;let sx=0,sy=0,n=0;const mask=$("showMask").checked;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=(y*W+x)*4;const [h,sa,v]=hsv(d[i],d[i+1],d[i+2]);
+    let dh=Math.abs(h-s.hue);if(dh>180)dh=360-dh;
+    const hit=dh<20&&sa>s.sMin&&v>s.vMin;
+    if(hit){sx+=x;sy+=y;n++}
+    if(mask){d[i]=d[i+1]=d[i+2]=hit?255:0}}
+  if(mask)wctx.putImageData(img,0,0);
+  if(n<8)return null;
+  const mx=sx/n,my=sy/n,rad=Math.sqrt(n/Math.PI);
+  /* keep only pixels near the centre so stray yellow doesn't pull it around */
+  let tx=0,ty=0,m=0;const lim=(rad*2.2)**2;
+  for(let y=Math.max(0,my-rad*2.2|0);y<Math.min(H,my+rad*2.2);y++)for(let x=Math.max(0,mx-rad*2.2|0);x<Math.min(W,mx+rad*2.2);x++){
+    const i=(y*W+x)*4;let hit;
+    if(mask)hit=d[i]===255;else{const [h,sa,v]=hsv(d[i],d[i+1],d[i+2]);let dh=Math.abs(h-s.hue);if(dh>180)dh=360-dh;hit=dh<20&&sa>s.sMin&&v>s.vMin}
+    if(hit&&(x-mx)**2+(y-my)**2<lim){tx+=x;ty+=y;m++}}
+  if(m<6)return null;
+  return{x:tx/m/W,y:ty/m/H,r:Math.sqrt(m/Math.PI)/W}}
+
+function step(b,t){
+  const drop=s.sens/100,dt=Math.max(.016,(t-prevT)/1000);prevT=t;
+  if(!b){
+    if(!lostSince)lostSince=t;
+    if(state==="falling"&&t-lostSince>750){state="ready";topY=null;dropped()}
+    return}
+  lostSince=0;
+  const py=ys;ys=ys==null?b.y:ys*.4+b.y*.6;
+  const vy=py==null?0:(ys-py)/dt;
+  if(Math.abs(vy)<.25)still++;else still=0;
+  if(Math.abs(vy)<.25){if(!stillSince)stillSince=t}else stillSince=0;
+  if(state==="ready"){
+    if(topY==null||ys<topY||(stillSince&&t-stillSince>400))topY=ys;
+    if(ys-topY>drop&&vy>.4){state="falling";maxY=ys}
+  }else if(state==="falling"){
+    maxY=Math.max(maxY,ys);
+    if((vy<-.3||still>=3)&&t-lastCount>350){lastCount=t;lowY=maxY;state="caught";addCatch()}
+  }else if(state==="caught"){
+    if(ys<lowY-drop*.6||(stillSince&&t-stillSince>700)){state="ready";topY=ys}
+  }}
+
+function draw(b){
+  const r=ov.getBoundingClientRect(),dpr=devicePixelRatio||1;
+  if(ov.width!==Math.round(r.width*dpr)){ov.width=Math.round(r.width*dpr);ov.height=Math.round(r.height*dpr)}
+  const w=ov.width,h=ov.height;octx.clearRect(0,0,w,h);
+  if($("showMask").checked)octx.drawImage(work,0,0,w,h);
+  if(b){trail.push({x:b.x*w,y:b.y*h});last={x:b.x*w,y:b.y*h}}
+  if(trail.length>14||(!b&&trail.length))trail.shift();
+  for(let i=1;i<trail.length;i++){octx.strokeStyle=`rgba(215,239,43,${i/trail.length*.8})`;octx.lineWidth=(4+i*1.4)*dpr;octx.lineCap="round";octx.beginPath();octx.moveTo(trail[i-1].x,trail[i-1].y);octx.lineTo(trail[i].x,trail[i].y);octx.stroke()}
+  if(b){const rr=Math.max(14*dpr,b.r*w*1.3);octx.strokeStyle="#fff";octx.lineWidth=4*dpr;octx.beginPath();octx.arc(b.x*w,b.y*h,rr,0,6.28);octx.stroke()}
+  sparks=sparks.filter(p=>(p.life-=.03)>0);
+  for(const p of sparks){p.x+=p.vx*dpr*3;p.y+=p.vy*dpr*3;p.vy+=.12;octx.fillStyle=`rgba(215,239,43,${p.life})`;octx.beginPath();octx.arc(p.x,p.y,6*dpr*p.life+2,0,6.28);octx.fill()}
+  const st=$("status");
+  if(b){st.textContent=state==="falling"?"Falling…":state==="caught"?"Caught! Lift it to go again":"Ball locked on. Drop it!";st.className="ok"}
+  else{st.textContent="Can't see the ball. Tap it on the video to teach me its colour";st.className=""}}
+
+let lastFrame=0;
+function loop(t){
+  if(vid.readyState>=2&&t-lastFrame>28){lastFrame=t;const b=detect();step(b,t);draw(b)}
+  requestAnimationFrame(loop)}
+render();
+}
+</script>
+</body>
+</html>
